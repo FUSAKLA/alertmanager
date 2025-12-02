@@ -372,6 +372,7 @@ func (m *Metrics) InitializeFor(receiver map[string][]Integration) {
 		"pagerduty",
 		"wechat",
 		"pushover",
+		"squadcast",
 		"slack",
 		"opsgenie",
 		"webhook",

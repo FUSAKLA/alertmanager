@@ -34,6 +34,7 @@ import (
 	"github.com/prometheus/alertmanager/notify/rocketchat"
 	"github.com/prometheus/alertmanager/notify/slack"
 	"github.com/prometheus/alertmanager/notify/sns"
+	"github.com/prometheus/alertmanager/notify/squadcast"
 	"github.com/prometheus/alertmanager/notify/telegram"
 	"github.com/prometheus/alertmanager/notify/victorops"
 	"github.com/prometheus/alertmanager/notify/webex"
@@ -86,6 +87,9 @@ func BuildReceiverIntegrations(nc config.Receiver, tmpl *template.Template, logg
 	}
 	for i, c := range nc.PushoverConfigs {
 		add("pushover", i, c, func(l *slog.Logger) (notify.Notifier, error) { return pushover.New(c, tmpl, l, httpOpts...) })
+	}
+	for i, c := range nc.SquadcastConfigs {
+		add("squadcast", i, c, func(l *slog.Logger) (notify.Notifier, error) { return squadcast.New(c, tmpl, l, httpOpts...) })
 	}
 	for i, c := range nc.SNSConfigs {
 		add("sns", i, c, func(l *slog.Logger) (notify.Notifier, error) { return sns.New(c, tmpl, l, httpOpts...) })

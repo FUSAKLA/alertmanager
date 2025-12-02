@@ -166,6 +166,15 @@ var (
 		HTML:     false,
 	}
 
+	DefaultSquadcastConfig = SquadcastConfig{
+		NotifierConfig: NotifierConfig{
+			VSendResolved: true,
+		},
+		Message:     `{{ template "squadcast.default.message" . }}`,
+		Description: `{{ template "squadcast.default.description" . }}`,
+		Priority:    `{{ template "squadcast.default.priority" . }}`, // emergency (firing) or normal
+	}
+
 	// DefaultSNSConfig defines default values for SNS configurations.
 	DefaultSNSConfig = SNSConfig{
 		NotifierConfig: NotifierConfig{
@@ -873,6 +882,25 @@ func (c *PushoverConfig) UnmarshalYAML(unmarshal func(any) error) error {
 		return errors.New("at most one of monospace & html must be configured")
 	}
 	return nil
+}
+
+type SquadcastConfig struct {
+	NotifierConfig `yaml:",inline" json:",inline"`
+
+	HTTPConfig *commoncfg.HTTPClientConfig `yaml:"http_config,omitempty" json:"http_config,omitempty"`
+
+	WebhookURL   *SecretURL `yaml:"webhook_url,omitempty" json:"webhook_url"`
+	Priority     string     `yaml:"priority,omitempty" json:"priority,omitempty"`
+	Message      string     `yaml:"message,omitempty" json:"message,omitempty"`
+	Description  string     `yaml:"description,omitempty" json:"description,omitempty"`
+	LabelsToTags []string   `yaml:"labels_to_tags,omitempty" json:"labels_to_tags,omitempty"`
+}
+
+// UnmarshalYAML implements the yaml.Unmarshaler interface.
+func (c *SquadcastConfig) UnmarshalYAML(unmarshal func(any) error) error {
+	*c = DefaultSquadcastConfig
+	type plain SquadcastConfig
+	return unmarshal((*plain)(c))
 }
 
 type SNSConfig struct {
