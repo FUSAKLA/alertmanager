@@ -15,6 +15,7 @@ package template
 
 import (
 	"bytes"
+	"encoding/json"
 	tmplhtml "html/template"
 	"io"
 	"net/url"
@@ -213,6 +214,13 @@ var DefaultFuncs = FuncMap{
 	},
 	"since":            time.Since,
 	"humanizeDuration": commonTemplates.HumanizeDuration,
+	"toJson": func(v any) (string, error) {
+		bytes, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+		return string(bytes), nil
+	},
 }
 
 // Pair is a key/value string pair.
@@ -432,7 +440,7 @@ func (t *Template) Data(recv string, groupLabels model.LabelSet, alerts ...*type
 
 type TemplateFunc func(string) (string, error)
 
-// deepCopyWithTemplate returns a deep copy of a map/slice/array/string/int/bool or combination thereof, executing the
+// DeepCopyWithTemplate returns a deep copy of a map/slice/array/string/int/bool or combination thereof, executing the
 // provided template (with the provided data) on all string keys or values. All maps are connverted to
 // map[string]any, with all non-string keys discarded.
 func DeepCopyWithTemplate(value any, tmplTextFunc TemplateFunc) (any, error) {

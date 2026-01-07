@@ -26,7 +26,7 @@ Alertmanager supports a number of configurable limits via command-line flags.
 
 To limit the maximum number of silences, including expired ones,
 use the `--silences.max-silences` flag.
-You can limit the maximum size of individual silences with `--silences.max-per-silence-bytes`,
+You can limit the maximum size of individual silences with `--silences.max-silence-size-bytes`,
 where the unit is in bytes.
 
 Both limits are disabled by default.
@@ -80,6 +80,7 @@ global:
   # The default hostname to identify to the SMTP server.
   [ smtp_hello: <string> | default = "localhost" ]
   # SMTP Auth using CRAM-MD5, LOGIN and PLAIN. If empty, Alertmanager doesn't authenticate to the SMTP server.
+  # PLAIN is only supported when using TLS.
   [ smtp_auth_username: <string> ]
   # SMTP Auth using LOGIN and PLAIN.
   [ smtp_auth_password: <secret> ]
@@ -115,6 +116,7 @@ global:
   [ rocketchat_token_id_file: <filepath> ]
   [ wechat_api_url: <string> | default = "https://qyapi.weixin.qq.com/cgi-bin/" ]
   [ wechat_api_secret: <secret> ]
+  [ wechat_api_secret_file: <string> ]
   [ wechat_api_corp_id: <string> ]
   [ telegram_api_url: <string> | default = "https://api.telegram.org" ]
   [ webex_api_url: <string> | default = "https://webexapis.com/v1/messages" ]
@@ -830,14 +832,20 @@ tls_config:
 # Custom HTTP headers to be sent along with each request.
 # Headers that are set by Prometheus itself can't be overwritten.
 http_headers:
-  # Header name.
-  [ <string>:
+  [ <http_header> ]
+```
+
+#### `<http_header>`
+
+```yaml
+# Header name.
+<string>:
     # Header values.
     [ values: [<string>, ...] ]
     # Headers values. Hidden in configuration page.
     [ secrets: [<secret>, ...] ]
     # Files to read header values from.
-    [ files: [<string>, ...] ] ]
+    [ files: [<string>, ...] ]
 ```
 
 #### `<oauth2>`
@@ -1164,7 +1172,7 @@ The default `jira.default.description` template only works with V2.
 # The API Type to use for search requests, can be either auto, cloud or datacenter
 # Example: cloud
 [ api_type: <string> | default = auto ]
-   
+
 # The project key where issues are created.
 project: <string>
 
@@ -1172,7 +1180,7 @@ project: <string>
 [ summary:
     # Template for the issue summary.
     [ template: <tmpl_string> | default = '{{ template "jira.default.summary" . }}' ]
-    
+
     # If set to false, the summary will not be updated when updating an existing issue.
     [ enable_update: <boolean> | default = true ]
 ]
@@ -1181,7 +1189,7 @@ project: <string>
 [ description:
     # Template for the issue description.
     [ template: <tmpl_string> | default = '{{ template "jira.default.description" . }}' ]
-    
+
     # If set to false, the description will not be updated when updating an existing issue.
     [ enable_update: <boolean> | default = true ]
 ]
@@ -1362,11 +1370,11 @@ service_key_file: <filepath>
 # Unique location of the affected system.
 [ source: <tmpl_string> | default = client ]
 
-# A set of arbitrary key/value pairs that provide further detail
-# about the incident.
+# A set of arbitrary key/value pairs that provide further detail about the incident.
+# Nested key/value pairs are accepted when using PagerDuty integration type `Events API v2`.
 [ details: { <string>: <tmpl_string>, ... } | default = {
-  firing:       '{{ template "pagerduty.default.instances" .Alerts.Firing }}'
-  resolved:     '{{ template "pagerduty.default.instances" .Alerts.Resolved }}'
+  firing:       '{{ .Alerts.Firing | toJSON }}'
+  resolved:     '{{ .Alerts.Resolved | toJSON }}'
   num_firing:   '{{ .Alerts.Firing | len }}'
   num_resolved: '{{ .Alerts.Resolved | len }}'
 } ]
@@ -1500,8 +1508,7 @@ token_id_file: <filepath>
 [ icon_url <tmpl_string | default = '{{ template "rocketchat.default.iconurl" . }}'
 [ text <tmpl_string | default = '{{ template "rocketchat.default.text" . }}'
 [ title <tmpl_string | default = '{{ template "rocketchat.default.title" . }}'
-[ titleLink <tmpl_string | default = '{{ template "rocketchat.default.titlelink" . }}'
-[ text: <tmpl_string | default = '{{ template "rocketchat.default.text" . }}'
+[ title_link <tmpl_string | default = '{{ template "rocketchat.default.titlelink" . }}'
 fields:
   [ <rocketchat_field_config> ... ]
 [ image_url <tmpl_string> ]
@@ -1541,7 +1548,7 @@ If using an incoming webhook then `api_url` must be set to the URL of the incomi
 
 If using Bot tokens then `api_url` must be set to [`https://slack.com/api/chat.postMessage`](https://api.slack.com/methods/chat.postMessage), the bot token must be set as the authorization credentials in `http_config`, and `channel` must contain either the name of the channel or Channel ID to send notifications to. If using the name of the channel the # is optional.
 
-The notification contains an [attachment](https://api.slack.com/messaging/composing/layouts#attachments).
+The notification contains an [attachment](https://docs.slack.dev/legacy/legacy-messaging/legacy-secondary-message-attachments/).
 
 ```yaml
 # Whether to notify about resolved alerts.
@@ -1590,7 +1597,7 @@ fields:
 
 #### `<action_config>`
 
-The fields are documented in the Slack API documentation for [message attachments](https://api.slack.com/messaging/composing/layouts#attachments) and [interactive messages](https://api.slack.com/legacy/interactive-message-field-guide#action_fields).
+The fields are documented in the Slack API documentation for [message attachments](https://docs.slack.dev/legacy/legacy-messaging/legacy-secondary-message-attachments/) and [interactive messages](https://docs.slack.dev/legacy/legacy-messaging/legacy-interactive-message-field-guide/#action_fields).
 
 ```yaml
 text: <tmpl_string>
@@ -1617,7 +1624,7 @@ text: <tmpl_string>
 
 #### `<field_config>`
 
-The fields are documented in the [Slack API documentation](https://api.slack.com/messaging/composing/layouts#attachments).
+The fields are documented in the [Slack API documentation](https://docs.slack.dev/legacy/legacy-messaging/legacy-secondary-message-attachments/).
 
 ```yaml
 title: <tmpl_string>
@@ -1835,7 +1842,7 @@ Please be aware that if the payload exceeds incident.io's API limits (512KB), th
 # The HTTP client's configuration.
 [ http_config: <http_config> | default = global.http_config ]
 
-# The URL to send the incident.io alert. This would typically be provided by the 
+# The URL to send the incident.io alert. This would typically be provided by the
 # incident.io team when setting up an alert source.
 # URL and URL_file are mutually exclusive.
 url: <string>
@@ -1869,8 +1876,9 @@ API](https://developers.weixin.qq.com/doc/offiaccount/en/Message_Management/Serv
 # Whether to notify about resolved alerts.
 [ send_resolved: <boolean> | default = false ]
 
-# The API key to use when talking to the WeChat API.
+# The API key to use when talking to the WeChat API. Either api_secret or api_secret_file should be set.
 [ api_secret: <secret> | default = global.wechat_api_secret ]
+[ api_secret_file: <string> | default = global.wechat_api_secret_file ]
 
 # The WeChat API URL.
 [ api_url: <string> | default = global.wechat_api_url ]
@@ -1907,3 +1915,34 @@ room_id: <tmpl_string>
 # The HTTP client's configuration. You must use this configuration to supply the bot token as part of the HTTP `Authorization` header.
 [ http_config: <http_config> | default = global.http_config ]
 ```
+
+## Tracing Configuration
+### `<tracing_config>`
+
+```yaml
+# The tracing client type, supported values are `http` and `grpc`.
+[ client_type: <tracing_client_type> | default = "grpc" ]
+
+# The tracing endpoint.
+[ endpoint: <string> | default = "" ]
+
+# The sampling fraction.
+[ sampling_fraction: <float> | default = 0.0 ]
+
+# Whether to disable TLS.
+[ insecure: <boolean> | default = false ]
+
+# The HTTP client's configuration.
+[ tls_config: <tls_config> ]
+
+# Custom HTTP headers.
+[ http_headers:
+  [ <http_header> ] ]
+
+# The tracing compression.
+[ compression: <string> | default = "gzip" ]
+
+# The tracing timeout.
+[ timeout: <duration> | default = 0s ]
+```
+

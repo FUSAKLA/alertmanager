@@ -19,7 +19,6 @@ import (
 	"net/textproto"
 	"regexp"
 	"strings"
-	"text/template"
 	"time"
 
 	commoncfg "github.com/prometheus/common/config"
@@ -72,9 +71,9 @@ var (
 	DefaultEmailSubject = `{{ template "email.default.subject" . }}`
 
 	// DefaultPagerdutyDetails defines the default values for PagerDuty details.
-	DefaultPagerdutyDetails = map[string]string{
-		"firing":       `{{ template "pagerduty.default.instances" .Alerts.Firing }}`,
-		"resolved":     `{{ template "pagerduty.default.instances" .Alerts.Resolved }}`,
+	DefaultPagerdutyDetails = map[string]any{
+		"firing":       `{{ .Alerts.Firing | toJson }}`,
+		"resolved":     `{{ .Alerts.Resolved | toJson }}`,
 		"num_firing":   `{{ .Alerts.Firing | len }}`,
 		"num_resolved": `{{ .Alerts.Resolved | len }}`,
 	}
@@ -165,6 +164,15 @@ var (
 		Retry:    duration(1 * time.Minute),
 		Expire:   duration(1 * time.Hour),
 		HTML:     false,
+	}
+
+	DefaultSquadcastConfig = SquadcastConfig{
+		NotifierConfig: NotifierConfig{
+			VSendResolved: true,
+		},
+		Message:     `{{ template "squadcast.default.message" . }}`,
+		Description: `{{ template "squadcast.default.description" . }}`,
+		Priority:    `{{ template "squadcast.default.priority" . }}`, // emergency (firing) or normal
 	}
 
 	// DefaultSNSConfig defines default values for SNS configurations.
@@ -363,22 +371,22 @@ type PagerdutyConfig struct {
 
 	HTTPConfig *commoncfg.HTTPClientConfig `yaml:"http_config,omitempty" json:"http_config,omitempty"`
 
-	ServiceKey     Secret            `yaml:"service_key,omitempty" json:"service_key,omitempty"`
-	ServiceKeyFile string            `yaml:"service_key_file,omitempty" json:"service_key_file,omitempty"`
-	RoutingKey     Secret            `yaml:"routing_key,omitempty" json:"routing_key,omitempty"`
-	RoutingKeyFile string            `yaml:"routing_key_file,omitempty" json:"routing_key_file,omitempty"`
-	URL            *URL              `yaml:"url,omitempty" json:"url,omitempty"`
-	Client         string            `yaml:"client,omitempty" json:"client,omitempty"`
-	ClientURL      string            `yaml:"client_url,omitempty" json:"client_url,omitempty"`
-	Description    string            `yaml:"description,omitempty" json:"description,omitempty"`
-	Details        map[string]string `yaml:"details,omitempty" json:"details,omitempty"`
-	Images         []PagerdutyImage  `yaml:"images,omitempty" json:"images,omitempty"`
-	Links          []PagerdutyLink   `yaml:"links,omitempty" json:"links,omitempty"`
-	Source         string            `yaml:"source,omitempty" json:"source,omitempty"`
-	Severity       string            `yaml:"severity,omitempty" json:"severity,omitempty"`
-	Class          string            `yaml:"class,omitempty" json:"class,omitempty"`
-	Component      string            `yaml:"component,omitempty" json:"component,omitempty"`
-	Group          string            `yaml:"group,omitempty" json:"group,omitempty"`
+	ServiceKey     Secret           `yaml:"service_key,omitempty" json:"service_key,omitempty"`
+	ServiceKeyFile string           `yaml:"service_key_file,omitempty" json:"service_key_file,omitempty"`
+	RoutingKey     Secret           `yaml:"routing_key,omitempty" json:"routing_key,omitempty"`
+	RoutingKeyFile string           `yaml:"routing_key_file,omitempty" json:"routing_key_file,omitempty"`
+	URL            *URL             `yaml:"url,omitempty" json:"url,omitempty"`
+	Client         string           `yaml:"client,omitempty" json:"client,omitempty"`
+	ClientURL      string           `yaml:"client_url,omitempty" json:"client_url,omitempty"`
+	Description    string           `yaml:"description,omitempty" json:"description,omitempty"`
+	Details        map[string]any   `yaml:"details,omitempty" json:"details,omitempty"`
+	Images         []PagerdutyImage `yaml:"images,omitempty" json:"images,omitempty"`
+	Links          []PagerdutyLink  `yaml:"links,omitempty" json:"links,omitempty"`
+	Source         string           `yaml:"source,omitempty" json:"source,omitempty"`
+	Severity       string           `yaml:"severity,omitempty" json:"severity,omitempty"`
+	Class          string           `yaml:"class,omitempty" json:"class,omitempty"`
+	Component      string           `yaml:"component,omitempty" json:"component,omitempty"`
+	Group          string           `yaml:"group,omitempty" json:"group,omitempty"`
 	// Timeout is the maximum time allowed to invoke the pagerduty. Setting this to 0
 	// does not impose a timeout.
 	Timeout time.Duration `yaml:"timeout" json:"timeout"`
@@ -414,7 +422,7 @@ func (c *PagerdutyConfig) UnmarshalYAML(unmarshal func(any) error) error {
 		return errors.New("at most one of service_key & service_key_file must be configured")
 	}
 	if c.Details == nil {
-		c.Details = make(map[string]string)
+		c.Details = make(map[string]any)
 	}
 	if c.Source == "" {
 		c.Source = c.Client
@@ -630,8 +638,8 @@ type WebhookConfig struct {
 	HTTPConfig *commoncfg.HTTPClientConfig `yaml:"http_config,omitempty" json:"http_config,omitempty"`
 
 	// URL to send POST request to.
-	URL     *SecretURL `yaml:"url" json:"url"`
-	URLFile string     `yaml:"url_file" json:"url_file"`
+	URL     SecretTemplateURL `yaml:"url,omitempty" json:"url,omitempty"`
+	URLFile string            `yaml:"url_file" json:"url_file"`
 
 	// MaxAlerts is the maximum number of alerts to be sent per webhook message.
 	// Alerts exceeding this threshold will be truncated. Setting this to 0
@@ -650,10 +658,10 @@ func (c *WebhookConfig) UnmarshalYAML(unmarshal func(any) error) error {
 	if err := unmarshal((*plain)(c)); err != nil {
 		return err
 	}
-	if c.URL == nil && c.URLFile == "" {
+	if c.URL == "" && c.URLFile == "" {
 		return errors.New("one of url or url_file must be configured")
 	}
-	if c.URL != nil && c.URLFile != "" {
+	if c.URL != "" && c.URLFile != "" {
 		return errors.New("at most one of url & url_file must be configured")
 	}
 	return nil
@@ -665,15 +673,16 @@ type WechatConfig struct {
 
 	HTTPConfig *commoncfg.HTTPClientConfig `yaml:"http_config,omitempty" json:"http_config,omitempty"`
 
-	APISecret   Secret `yaml:"api_secret,omitempty" json:"api_secret,omitempty"`
-	CorpID      string `yaml:"corp_id,omitempty" json:"corp_id,omitempty"`
-	Message     string `yaml:"message,omitempty" json:"message,omitempty"`
-	APIURL      *URL   `yaml:"api_url,omitempty" json:"api_url,omitempty"`
-	ToUser      string `yaml:"to_user,omitempty" json:"to_user,omitempty"`
-	ToParty     string `yaml:"to_party,omitempty" json:"to_party,omitempty"`
-	ToTag       string `yaml:"to_tag,omitempty" json:"to_tag,omitempty"`
-	AgentID     string `yaml:"agent_id,omitempty" json:"agent_id,omitempty"`
-	MessageType string `yaml:"message_type,omitempty" json:"message_type,omitempty"`
+	APISecret     Secret `yaml:"api_secret,omitempty" json:"api_secret,omitempty"`
+	APISecretFile string `yaml:"api_secret_file,omitempty" json:"api_secret_file,omitempty"`
+	CorpID        string `yaml:"corp_id,omitempty" json:"corp_id,omitempty"`
+	Message       string `yaml:"message,omitempty" json:"message,omitempty"`
+	APIURL        *URL   `yaml:"api_url,omitempty" json:"api_url,omitempty"`
+	ToUser        string `yaml:"to_user,omitempty" json:"to_user,omitempty"`
+	ToParty       string `yaml:"to_party,omitempty" json:"to_party,omitempty"`
+	ToTag         string `yaml:"to_tag,omitempty" json:"to_tag,omitempty"`
+	AgentID       string `yaml:"agent_id,omitempty" json:"agent_id,omitempty"`
+	MessageType   string `yaml:"message_type,omitempty" json:"message_type,omitempty"`
 }
 
 const wechatValidTypesRe = `^(text|markdown)$`
@@ -694,6 +703,10 @@ func (c *WechatConfig) UnmarshalYAML(unmarshal func(any) error) error {
 
 	if !wechatTypeMatcher.MatchString(c.MessageType) {
 		return fmt.Errorf("weChat message type %q does not match valid options %s", c.MessageType, wechatValidTypesRe)
+	}
+
+	if c.APISecret != "" && len(c.APISecretFile) > 0 {
+		return errors.New("at most one of api_secret & api_secret_file must be configured")
 	}
 
 	return nil
@@ -742,12 +755,11 @@ func (c *OpsGenieConfig) UnmarshalYAML(unmarshal func(any) error) error {
 			return fmt.Errorf("opsGenieConfig responder %v has to have at least one of id, username or name specified", r)
 		}
 
-		if strings.Contains(r.Type, "{{") {
-			_, err := template.New("").Parse(r.Type)
-			if err != nil {
-				return fmt.Errorf("opsGenieConfig responder %v type is not a valid template: %w", r, err)
-			}
-		} else {
+		isTemplated, err := containsTemplating(r.Type)
+		if err != nil {
+			return fmt.Errorf("opsGenieConfig responder %v type contains invalid template syntax: %w", r, err)
+		}
+		if !isTemplated {
 			r.Type = strings.ToLower(r.Type)
 			if !opsgenieTypeMatcher.MatchString(r.Type) {
 				return fmt.Errorf("opsGenieConfig responder %v type does not match valid options %s", r, opsgenieValidTypesRe)
@@ -870,6 +882,25 @@ func (c *PushoverConfig) UnmarshalYAML(unmarshal func(any) error) error {
 		return errors.New("at most one of monospace & html must be configured")
 	}
 	return nil
+}
+
+type SquadcastConfig struct {
+	NotifierConfig `yaml:",inline" json:",inline"`
+
+	HTTPConfig *commoncfg.HTTPClientConfig `yaml:"http_config,omitempty" json:"http_config,omitempty"`
+
+	WebhookURL   *SecretURL `yaml:"webhook_url,omitempty" json:"webhook_url"`
+	Priority     string     `yaml:"priority,omitempty" json:"priority,omitempty"`
+	Message      string     `yaml:"message,omitempty" json:"message,omitempty"`
+	Description  string     `yaml:"description,omitempty" json:"description,omitempty"`
+	LabelsToTags []string   `yaml:"labels_to_tags,omitempty" json:"labels_to_tags,omitempty"`
+}
+
+// UnmarshalYAML implements the yaml.Unmarshaler interface.
+func (c *SquadcastConfig) UnmarshalYAML(unmarshal func(any) error) error {
+	*c = DefaultSquadcastConfig
+	type plain SquadcastConfig
+	return unmarshal((*plain)(c))
 }
 
 type SNSConfig struct {

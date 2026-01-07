@@ -1,4 +1,4 @@
-// Copyright 2016 Prometheus Team
+// Copyright The Prometheus Authors
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
@@ -22,6 +22,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/model"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/prometheus/alertmanager/provider"
 	"github.com/prometheus/alertmanager/store"
@@ -29,6 +33,8 @@ import (
 )
 
 const alertChannelLength = 200
+
+var tracer = otel.Tracer("github.com/prometheus/alertmanager/provider/mem")
 
 // Alerts gives access to a set of alerts. All methods are goroutine-safe.
 type Alerts struct {
@@ -44,7 +50,8 @@ type Alerts struct {
 
 	callback AlertStoreCallback
 
-	logger *slog.Logger
+	logger     *slog.Logger
+	propagator propagation.TextMapPropagator
 
 	subscriberChannelWrites *prometheus.CounterVec
 }
@@ -65,27 +72,12 @@ type AlertStoreCallback interface {
 
 type listeningAlerts struct {
 	name   string
-	alerts chan *types.Alert
+	alerts chan *provider.Alert
 	done   chan struct{}
 }
 
 func (a *Alerts) registerMetrics(r prometheus.Registerer) {
-	newMemAlertByStatus := func(s types.AlertState) prometheus.GaugeFunc {
-		return promauto.With(r).NewGaugeFunc(
-			prometheus.GaugeOpts{
-				Name:        "alertmanager_alerts",
-				Help:        "How many alerts by state.",
-				ConstLabels: prometheus.Labels{"state": string(s)},
-			},
-			func() float64 {
-				return float64(a.count(s))
-			},
-		)
-	}
-
-	newMemAlertByStatus(types.AlertStateActive)
-	newMemAlertByStatus(types.AlertStateSuppressed)
-	newMemAlertByStatus(types.AlertStateUnprocessed)
+	r.MustRegister(&alertsCollector{alerts: a})
 
 	a.subscriberChannelWrites = promauto.With(r).NewCounterVec(
 		prometheus.CounterOpts{
@@ -104,13 +96,14 @@ func NewAlerts(ctx context.Context, m types.AlertMarker, intervalGC time.Duratio
 
 	ctx, cancel := context.WithCancel(ctx)
 	a := &Alerts{
-		marker:    m,
-		alerts:    store.NewAlerts(),
-		cancel:    cancel,
-		listeners: map[int]listeningAlerts{},
-		next:      0,
-		logger:    l.With("component", "provider"),
-		callback:  alertCallback,
+		marker:     m,
+		alerts:     store.NewAlerts(),
+		cancel:     cancel,
+		listeners:  map[int]listeningAlerts{},
+		next:       0,
+		logger:     l.With("component", "provider"),
+		propagator: otel.GetTextMapPropagator(),
+		callback:   alertCallback,
 	}
 
 	if r != nil {
@@ -175,11 +168,14 @@ func (a *Alerts) Subscribe(name string) provider.AlertIterator {
 	var (
 		done   = make(chan struct{})
 		alerts = a.alerts.List()
-		ch     = make(chan *types.Alert, max(len(alerts), alertChannelLength))
+		ch     = make(chan *provider.Alert, max(len(alerts), alertChannelLength))
 	)
 
 	for _, a := range alerts {
-		ch <- a
+		ch <- &provider.Alert{
+			Header: map[string]string{},
+			Data:   a,
+		}
 	}
 
 	a.listeners[a.next] = listeningAlerts{name: name, alerts: ch, done: done}
@@ -195,7 +191,7 @@ func (a *Alerts) SlurpAndSubscribe(name string) ([]*types.Alert, provider.AlertI
 	var (
 		done   = make(chan struct{})
 		alerts = a.alerts.List()
-		ch     = make(chan *types.Alert, alertChannelLength)
+		ch     = make(chan *provider.Alert, alertChannelLength)
 	)
 
 	a.listeners[a.next] = listeningAlerts{name: name, alerts: ch, done: done}
@@ -208,7 +204,7 @@ func (a *Alerts) SlurpAndSubscribe(name string) ([]*types.Alert, provider.AlertI
 // pending notifications.
 func (a *Alerts) GetPending() provider.AlertIterator {
 	var (
-		ch   = make(chan *types.Alert, alertChannelLength)
+		ch   = make(chan *provider.Alert, alertChannelLength)
 		done = make(chan struct{})
 	)
 	a.mtx.Lock()
@@ -219,7 +215,10 @@ func (a *Alerts) GetPending() provider.AlertIterator {
 		defer close(ch)
 		for _, a := range alerts {
 			select {
-			case ch <- a:
+			case ch <- &provider.Alert{
+				Header: map[string]string{},
+				Data:   a,
+			}:
 			case <-done:
 				return
 			}
@@ -237,9 +236,17 @@ func (a *Alerts) Get(fp model.Fingerprint) (*types.Alert, error) {
 }
 
 // Put adds the given alert to the set.
-func (a *Alerts) Put(alerts ...*types.Alert) error {
+func (a *Alerts) Put(ctx context.Context, alerts ...*types.Alert) error {
 	a.mtx.Lock()
 	defer a.mtx.Unlock()
+
+	ctx, span := tracer.Start(ctx, "provider.mem.Put",
+		trace.WithAttributes(
+			attribute.Int("alerting.alerts.count", len(alerts)),
+		),
+		trace.WithSpanKind(trace.SpanKindProducer),
+	)
+	defer span.End()
 
 	for _, alert := range alerts {
 		fp := alert.Fingerprint()
@@ -270,9 +277,16 @@ func (a *Alerts) Put(alerts ...*types.Alert) error {
 
 		a.callback.PostStore(alert, existing)
 
+		metadata := map[string]string{}
+		a.propagator.Inject(ctx, propagation.MapCarrier(metadata))
+		msg := &provider.Alert{
+			Data:   alert,
+			Header: metadata,
+		}
+
 		for _, l := range a.listeners {
 			select {
-			case l.alerts <- alert:
+			case l.alerts <- msg:
 				a.subscriberChannelWrites.WithLabelValues(l.name).Inc()
 			case <-l.done:
 			}
@@ -282,23 +296,46 @@ func (a *Alerts) Put(alerts ...*types.Alert) error {
 	return nil
 }
 
-// count returns the number of non-resolved alerts we currently have stored filtered by the provided state.
-func (a *Alerts) count(state types.AlertState) int {
-	var count int
+// countByState returns the number of non-resolved alerts by state.
+func (a *Alerts) countByState() (active, suppressed, unprocessed int) {
 	for _, alert := range a.alerts.List() {
 		if alert.Resolved() {
 			continue
 		}
 
-		status := a.marker.Status(alert.Fingerprint())
-		if status.State != state {
-			continue
+		switch a.marker.Status(alert.Fingerprint()).State {
+		case types.AlertStateActive:
+			active++
+		case types.AlertStateSuppressed:
+			suppressed++
+		case types.AlertStateUnprocessed:
+			unprocessed++
 		}
-
-		count++
 	}
+	return active, suppressed, unprocessed
+}
 
-	return count
+// alertsCollector implements prometheus.Collector to collect all alert count metrics in a single pass.
+type alertsCollector struct {
+	alerts *Alerts
+}
+
+var alertsDesc = prometheus.NewDesc(
+	"alertmanager_alerts",
+	"How many alerts by state.",
+	[]string{"state"}, nil,
+)
+
+func (c *alertsCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- alertsDesc
+}
+
+func (c *alertsCollector) Collect(ch chan<- prometheus.Metric) {
+	active, suppressed, unprocessed := c.alerts.countByState()
+
+	ch <- prometheus.MustNewConstMetric(alertsDesc, prometheus.GaugeValue, float64(active), string(types.AlertStateActive))
+	ch <- prometheus.MustNewConstMetric(alertsDesc, prometheus.GaugeValue, float64(suppressed), string(types.AlertStateSuppressed))
+	ch <- prometheus.MustNewConstMetric(alertsDesc, prometheus.GaugeValue, float64(unprocessed), string(types.AlertStateUnprocessed))
 }
 
 type noopCallback struct{}
